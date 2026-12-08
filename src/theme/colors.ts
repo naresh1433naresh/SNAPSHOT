@@ -1,0 +1,15 @@
+export const colors = {
+  primaryNavy: '#1E293B',
+  snapBlue: '#0066FF',
+  spotCoral: '#FF4D26',
+  surface: '#FFFFFF',
+  border: '#E2E8F0',
+  textPrimary: '#0F172A',
+  textSecondary: '#64748B',
+  placeholder: '#94A3B8',
+  resolvedBg: '#DCFCE7',
+  resolvedText: '#16A34A',
+  openBg: '#FFEDD5',
+  openText: '#EA580C',
+  inProgressBg: '#EBF3FF',
+} as const;

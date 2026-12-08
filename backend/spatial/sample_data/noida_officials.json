@@ -1,0 +1,42 @@
+[
+  {
+    "name": "Dr. Mahesh Sharma",
+    "role": "MP",
+    "constituency_or_ward": "Gautam Buddha Nagar",
+    "license_or_govt_id": "MP-GBN-01",
+    "is_claimed": true,
+    "is_verified": true
+  },
+  {
+    "name": "Pankaj Singh",
+    "role": "MLA",
+    "constituency_or_ward": "Noida",
+    "license_or_govt_id": "MLA-NOIDA-61",
+    "is_claimed": true,
+    "is_verified": true
+  },
+  {
+    "name": "Anita Deshmukh",
+    "role": "CORPORATOR",
+    "constituency_or_ward": "Ward 14",
+    "license_or_govt_id": "WARD-14-CORP",
+    "is_claimed": false,
+    "is_verified": true
+  },
+  {
+    "name": "R.K. Infra",
+    "role": "CONTRACTOR",
+    "constituency_or_ward": "Sector 62",
+    "license_or_govt_id": "UP-PWD-40291",
+    "is_claimed": true,
+    "is_verified": true
+  },
+  {
+    "name": "Noida CleanTech",
+    "role": "CONTRACTOR",
+    "constituency_or_ward": "Ward 14",
+    "license_or_govt_id": "UP-CLN-11804",
+    "is_claimed": false,
+    "is_verified": false
+  }
+]

@@ -1,0 +1,73 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Sector 62",
+        "city": "Noida",
+        "issue_category": "POTHOLE",
+        "overseeing_official_id": "MP-GBN-01",
+        "assigned_contractor_id": "UP-PWD-40291"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [77.358, 28.618],
+            [77.375, 28.618],
+            [77.375, 28.636],
+            [77.358, 28.636],
+            [77.358, 28.618]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Ward 14",
+        "city": "Noida",
+        "issue_category": "GARBAGE",
+        "overseeing_official_id": "WARD-14-CORP",
+        "assigned_contractor_id": "UP-CLN-11804"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [77.330, 28.580],
+            [77.350, 28.580],
+            [77.350, 28.598],
+            [77.330, 28.598],
+            [77.330, 28.580]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Knowledge Park III",
+        "city": "Greater Noida",
+        "issue_category": null,
+        "overseeing_official_id": "MLA-NOIDA-61",
+        "assigned_contractor_id": null
+      },
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [77.470, 28.465],
+              [77.495, 28.465],
+              [77.495, 28.485],
+              [77.470, 28.485],
+              [77.470, 28.465]
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}
