@@ -5,6 +5,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -57,6 +58,9 @@ class UserSession(Base):
         String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
     token_jti: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    refresh_token_hash: Mapped[str | None] = mapped_column(
+        String(128), unique=True, index=True, nullable=True
+    )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
@@ -66,10 +70,18 @@ class UserSession(Base):
 
 class Spot(Base):
     __tablename__ = "spots"
+    __table_args__ = (
+        Index("ix_spots_status_created_at", "status", "created_at"),
+        Index("ix_spots_contractor_status", "assigned_contractor_id", "status"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     reporter_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    area_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
+    overseeing_official_id: Mapped[str | None] = mapped_column(
+        String(36), index=True, nullable=True
     )
     assigned_contractor_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True

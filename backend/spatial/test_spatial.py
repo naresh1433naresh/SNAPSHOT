@@ -16,6 +16,8 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from main import app  # noqa: E402
+from models import User  # noqa: E402
+from security import get_current_user  # noqa: E402
 from spatial.database import SpatialBase, get_postgis_db  # noqa: E402
 from spatial.ingest_boundaries import (  # noqa: E402
     DEFAULT_GEOJSON,
@@ -252,9 +254,23 @@ def test_idempotent_ingestion_and_spatial_matching() -> None:
         with SessionFactory() as session:
             yield session
 
+    def override_user():
+        return User(
+            id="test-user-1",
+            full_name="Test Citizen",
+            phone="+91 90000 00099",
+            password_hash="x",
+            role="CITIZEN",
+            is_active=True,
+        )
+
     app.dependency_overrides[get_postgis_db] = override_pg_db
     try:
         with TestClient(app) as client:
+            unauth = client.get("/spatial/areas")
+            assert unauth.status_code == 401
+
+            app.dependency_overrides[get_current_user] = override_user
             res = client.post(
                 "/spatial/match-report",
                 json={"latitude": 28.589, "longitude": 77.340, "category": "GARBAGE"},

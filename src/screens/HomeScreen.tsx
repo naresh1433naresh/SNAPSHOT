@@ -5,7 +5,6 @@ import {
   Image,
   Modal,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -16,13 +15,14 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
   Camera,
   ClipboardList,
-  LogOut,
   User as UserIcon,
+  Wrench,
 } from 'lucide-react-native';
 import CurvedBottomBar from '../components/CurvedBottomBar';
 import MinimalSnapSpotMark from '../components/MinimalSnapSpotMark';
+import ProfileView, { type ProfileRowItem } from '../components/ProfileView';
 import SnapCaptureScreen from './SnapCaptureScreen';
-import { fetchSpots } from '../services/api';
+import { fetchSpots, updateSpotStatus } from '../services/api';
 import { colors } from '../theme/colors';
 import type { Spot, SpotCategory, UserPublic } from '../types/auth';
 
@@ -30,7 +30,10 @@ interface HomeScreenProps {
   user: UserPublic;
   token: string;
   onLogout: () => void;
+  onDeleteAccount?: () => Promise<void>;
 }
+
+const PAGE_SIZE = 20;
 
 const CATEGORY_LABELS: Record<SpotCategory, string> = {
   ROAD: 'Pothole',
@@ -77,12 +80,140 @@ function formatDistanceMeters(
   return `${(meters / 1000).toFixed(1)}km away`;
 }
 
-export default function HomeScreen({ user, token, onLogout }: HomeScreenProps) {
+interface ContractorTaskCardProps {
+  item: Spot;
+  myCoords: { latitude: number; longitude: number } | null;
+  claiming: boolean;
+  onStartWork: (spotId: string) => void;
+  onSelectCompletion: (spot: Spot) => void;
+}
+
+const ContractorTaskCard = React.memo(function ContractorTaskCard({
+  item,
+  myCoords,
+  claiming,
+  onStartWork,
+  onSelectCompletion,
+}: ContractorTaskCardProps) {
+  const isResolved = item.status === 'RESOLVED';
+  const isInProgress = item.status === 'IN_PROGRESS';
+  const categoryText = CATEGORY_LABELS[item.category] ?? 'Issue';
+  const timeText = `Reported ${formatRelativeTime(item.created_at)}`;
+  const locationText =
+    myCoords && item.latitude != null && item.longitude != null
+      ? formatDistanceMeters(
+          myCoords.latitude,
+          myCoords.longitude,
+          item.latitude,
+          item.longitude,
+        )
+      : item.address || 'Nearby';
+  const beforeUri = item.before_photo_url ?? item.photo_uri;
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.cardHeader}>
+        <View style={styles.cardHeaderText}>
+          <Text style={styles.cardTitle} numberOfLines={1}>
+            {item.street_title || item.title}
+          </Text>
+          <Text style={styles.cardSubtitle} numberOfLines={1}>
+            {categoryText} • {timeText} • {locationText}
+          </Text>
+        </View>
+
+        <View
+          style={[
+            styles.statusPill,
+            isResolved
+              ? styles.statusPillResolved
+              : isInProgress
+                ? styles.statusPillInProgress
+                : styles.statusPillOpen,
+          ]}
+        >
+          <Text style={styles.statusPillText}>
+            {isResolved ? 'Resolved' : isInProgress ? 'In Progress' : 'Open'}
+          </Text>
+        </View>
+      </View>
+
+      {beforeUri ? (
+        <View style={styles.photosRow}>
+          <View style={styles.photoBox}>
+            <Image source={{ uri: beforeUri }} style={styles.photo} resizeMode="cover" />
+            <View style={styles.photoTag}>
+              <Text style={styles.photoTagText}>BEFORE</Text>
+            </View>
+          </View>
+          {isResolved && item.after_photo_url ? (
+            <View style={styles.photoBox}>
+              <Image
+                source={{ uri: item.after_photo_url }}
+                style={styles.photo}
+                resizeMode="cover"
+              />
+              <View style={styles.photoTag}>
+                <Text style={styles.photoTagText}>AFTER</Text>
+              </View>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {!isResolved ? (
+        <View style={styles.cardActionWrap}>
+          {!isInProgress ? (
+            <TouchableOpacity
+              style={styles.claimOutlineBtn}
+              onPress={() => onStartWork(item.id)}
+              disabled={claiming}
+              activeOpacity={0.8}
+            >
+              {claiming ? (
+                <ActivityIndicator size="small" color={colors.snapBlue} />
+              ) : (
+                <>
+                  <Wrench size={15} color={colors.snapBlue} strokeWidth={2} />
+                  <Text style={styles.claimOutlineText}>Start Work</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          ) : null}
+
+          <TouchableOpacity
+            style={[
+              styles.uploadCompletionBtn,
+              !isInProgress && styles.uploadCompletionFlex,
+            ]}
+            onPress={() => onSelectCompletion(item)}
+            activeOpacity={0.85}
+          >
+            <Camera size={17} color="#FFFFFF" strokeWidth={2} />
+            <Text style={styles.uploadCompletionText}>
+              {isInProgress ? 'Upload Completion Photo' : 'Complete'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+    </View>
+  );
+});
+
+export default function HomeScreen({
+  user,
+  token,
+  onLogout,
+  onDeleteAccount,
+}: HomeScreenProps) {
   const [activeBottomTab, setActiveBottomTab] = useState<'tasks' | 'profile'>('tasks');
   const [taskFilter, setTaskFilter] = useState<'PENDING' | 'RESOLVED'>('PENDING');
   const [spots, setSpots] = useState<Spot[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [claimingId, setClaimingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [completionTarget, setCompletionTarget] = useState<Spot | null>(null);
   const [myCoords, setMyCoords] = useState<{ latitude: number; longitude: number } | null>(
@@ -94,10 +225,14 @@ export default function HomeScreen({ user, token, onLogout }: HomeScreenProps) {
 
     async function loadData() {
       try {
-        const items = await fetchSpots(token);
+        const items = await fetchSpots(token, undefined, undefined, {
+          limit: PAGE_SIZE,
+          offset: 0,
+        });
         if (active) {
           setError(null);
           setSpots(items);
+          setHasMore(items.length === PAGE_SIZE);
         }
       } catch (err: any) {
         if (active) {
@@ -139,14 +274,56 @@ export default function HomeScreen({ user, token, onLogout }: HomeScreenProps) {
     try {
       setError(null);
       setRefreshing(true);
-      const items = await fetchSpots(token);
+      const items = await fetchSpots(token, undefined, undefined, {
+        limit: PAGE_SIZE,
+        offset: 0,
+      });
       setSpots(items);
+      setHasMore(items.length === PAGE_SIZE);
     } catch (err: any) {
       setError(err?.message || 'Could not refresh tasks.');
     } finally {
       setRefreshing(false);
     }
   }, [token]);
+
+  const loadMoreSpots = useCallback(async () => {
+    if (loading || loadingMore || !hasMore) {
+      return;
+    }
+    try {
+      setLoadingMore(true);
+      const nextPage = await fetchSpots(token, undefined, undefined, {
+        limit: PAGE_SIZE,
+        offset: spots.length,
+      });
+      setSpots((prev) => {
+        const seen = new Set(prev.map((s) => s.id));
+        return [...prev, ...nextPage.filter((s) => !seen.has(s.id))];
+      });
+      setHasMore(nextPage.length === PAGE_SIZE);
+    } catch (err: any) {
+      setError(err?.message || 'Could not load more tasks.');
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loading, loadingMore, hasMore, token, spots.length]);
+
+  const handleStartWork = useCallback(
+    async (spotId: string) => {
+      try {
+        setError(null);
+        setClaimingId(spotId);
+        const updated = await updateSpotStatus(token, spotId, 'IN_PROGRESS');
+        setSpots((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      } catch (err: any) {
+        setError(err?.message || 'Could not claim task.');
+      } finally {
+        setClaimingId(null);
+      }
+    },
+    [token],
+  );
 
   const pendingSpots = useMemo(
     () => spots.filter((s) => s.status !== 'RESOLVED'),
@@ -160,97 +337,40 @@ export default function HomeScreen({ user, token, onLogout }: HomeScreenProps) {
   const visibleSpots = taskFilter === 'PENDING' ? pendingSpots : resolvedSpots;
   const firmLabel = user.company_or_party || user.full_name;
 
-  const handleCompletionCaptured = (updated: Spot) => {
+  const handleCompletionCaptured = useCallback((updated: Spot) => {
     setSpots((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
     setCompletionTarget(null);
-  };
+  }, []);
 
-  const renderTaskCard = ({ item }: { item: Spot }) => {
-    const isResolved = item.status === 'RESOLVED';
-    const isInProgress = item.status === 'IN_PROGRESS';
-    const categoryText = CATEGORY_LABELS[item.category] ?? 'Issue';
-    const timeText = `Reported ${formatRelativeTime(item.created_at)}`;
-    const locationText =
-      myCoords && item.latitude != null && item.longitude != null
-        ? formatDistanceMeters(
-            myCoords.latitude,
-            myCoords.longitude,
-            item.latitude,
-            item.longitude,
-          )
-        : item.address || 'Nearby';
-    const beforeUri = item.before_photo_url ?? item.photo_uri;
+  const keyExtractor = useCallback((item: Spot) => item.id, []);
+  const renderTaskCard = useCallback(
+    ({ item }: { item: Spot }) => (
+      <ContractorTaskCard
+        item={item}
+        myCoords={myCoords}
+        claiming={claimingId === item.id}
+        onStartWork={handleStartWork}
+        onSelectCompletion={setCompletionTarget}
+      />
+    ),
+    [myCoords, claimingId, handleStartWork],
+  );
 
-    return (
-      <View style={styles.card}>
-        <View style={styles.cardHeader}>
-          <View style={styles.cardHeaderText}>
-            <Text style={styles.cardTitle} numberOfLines={1}>
-              {item.street_title || item.title}
-            </Text>
-            <Text style={styles.cardSubtitle} numberOfLines={1}>
-              {categoryText} • {timeText} • {locationText}
-            </Text>
-          </View>
-
-          <View
-            style={[
-              styles.statusPill,
-              isResolved
-                ? styles.statusPillResolved
-                : isInProgress
-                  ? styles.statusPillInProgress
-                  : styles.statusPillOpen,
-            ]}
-          >
-            <Text style={styles.statusPillText}>
-              {isResolved ? 'Resolved' : isInProgress ? 'In Progress' : 'Open'}
-            </Text>
-          </View>
-        </View>
-
-        {beforeUri ? (
-          <View style={styles.photosRow}>
-            <View style={styles.photoBox}>
-              <Image source={{ uri: beforeUri }} style={styles.photo} resizeMode="cover" />
-              <View style={styles.photoTag}>
-                <Text style={styles.photoTagText}>BEFORE</Text>
-              </View>
-            </View>
-            {isResolved && item.after_photo_url ? (
-              <View style={styles.photoBox}>
-                <Image
-                  source={{ uri: item.after_photo_url }}
-                  style={styles.photo}
-                  resizeMode="cover"
-                />
-                <View style={styles.photoTag}>
-                  <Text style={styles.photoTagText}>AFTER</Text>
-                </View>
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-
-        {!isResolved ? (
-          <View style={styles.cardActionWrap}>
-            <TouchableOpacity
-              style={styles.uploadCompletionBtn}
-              onPress={() => setCompletionTarget(item)}
-              activeOpacity={0.85}
-            >
-              <Camera size={17} color="#FFFFFF" strokeWidth={2} />
-              <Text style={styles.uploadCompletionText}>Upload Completion Photo</Text>
-            </TouchableOpacity>
-          </View>
-        ) : null}
-      </View>
-    );
-  };
+  const profileRows = useMemo<ProfileRowItem[]>(
+    () => [
+      { label: 'License ID', value: user.license_or_govt_id || 'Verified' },
+      { label: 'Phone', value: user.phone },
+      { label: 'Email', value: user.email || 'Not added' },
+      {
+        label: 'Resolved / Assigned',
+        value: `${resolvedSpots.length} / ${spots.length}`,
+      },
+    ],
+    [user.license_or_govt_id, user.phone, user.email, resolvedSpots.length, spots.length],
+  );
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
-      {/* Top Header */}
       <View style={styles.header}>
         <View style={styles.brandRow}>
           <MinimalSnapSpotMark width={30} height={26} />
@@ -268,7 +388,6 @@ export default function HomeScreen({ user, token, onLogout }: HomeScreenProps) {
 
       {activeBottomTab === 'tasks' ? (
         <View style={styles.body}>
-          {/* 3-Column KPI Summary Card */}
           <View style={styles.kpiSection}>
             <View style={styles.kpiCard}>
               <View style={styles.kpiItem}>
@@ -298,7 +417,6 @@ export default function HomeScreen({ user, token, onLogout }: HomeScreenProps) {
             </View>
           </View>
 
-          {/* Pending / Resolved Underline Tabs */}
           <View style={styles.tabRow}>
             <TouchableOpacity
               style={styles.tabItem}
@@ -342,11 +460,26 @@ export default function HomeScreen({ user, token, onLogout }: HomeScreenProps) {
           ) : (
             <FlatList
               data={visibleSpots}
-              keyExtractor={(item) => item.id}
+              keyExtractor={keyExtractor}
               renderItem={renderTaskCard}
               contentContainerStyle={styles.listContent}
+              initialNumToRender={6}
+              maxToRenderPerBatch={6}
+              windowSize={5}
+              removeClippedSubviews
+              onEndReached={loadMoreSpots}
+              onEndReachedThreshold={0.4}
               refreshControl={
                 <RefreshControl refreshing={refreshing} onRefresh={refreshSpots} />
+              }
+              ListFooterComponent={
+                loadingMore ? (
+                  <ActivityIndicator
+                    size="small"
+                    color={colors.snapBlue}
+                    style={{ paddingVertical: 12 }}
+                  />
+                ) : undefined
               }
               ListEmptyComponent={
                 <View style={styles.emptyBox}>
@@ -366,48 +499,17 @@ export default function HomeScreen({ user, token, onLogout }: HomeScreenProps) {
           )}
         </View>
       ) : (
-        <ScrollView
-          style={styles.body}
-          contentContainerStyle={styles.profileContainer}
-        >
-          <View style={styles.profileCard}>
-            <View style={styles.avatarCircle}>
-              <UserIcon size={28} color={colors.snapBlue} />
-            </View>
-            <Text style={styles.profileName}>{user.full_name}</Text>
-            <Text style={styles.profileRole}>{firmLabel}</Text>
-
-            <View style={styles.profileDivider} />
-            <View style={styles.profileRow}>
-              <Text style={styles.profileLabel}>License ID</Text>
-              <Text style={styles.profileValue}>
-                {user.license_or_govt_id || 'Verified'}
-              </Text>
-            </View>
-            <View style={styles.profileRow}>
-              <Text style={styles.profileLabel}>Phone</Text>
-              <Text style={styles.profileValue}>{user.phone}</Text>
-            </View>
-            <View style={styles.profileRow}>
-              <Text style={styles.profileLabel}>Email</Text>
-              <Text style={styles.profileValue}>{user.email || 'Not added'}</Text>
-            </View>
-            <View style={styles.profileRow}>
-              <Text style={styles.profileLabel}>Resolved / Assigned</Text>
-              <Text style={styles.profileValue}>
-                {resolvedSpots.length} / {spots.length}
-              </Text>
-            </View>
-
-            <TouchableOpacity style={styles.logoutBtn} onPress={onLogout}>
-              <LogOut size={16} color="#FFFFFF" />
-              <Text style={styles.logoutBtnText}>Log Out</Text>
-            </TouchableOpacity>
-          </View>
-        </ScrollView>
+        <ProfileView
+          name={user.full_name}
+          subtitle={firmLabel}
+          rows={profileRows}
+          deletePromptMessage="Deactivate your SnapSpot contractor account and revoke all sessions?"
+          onLogout={onLogout}
+          onDeleteAccount={onDeleteAccount}
+          onError={setError}
+        />
       )}
 
-      {/* Curved Bottom Bar: Tasks | Center Camera | Profile */}
       <CurvedBottomBar
         onCenterPress={() => {
           if (pendingSpots.length > 0) {
@@ -457,7 +559,6 @@ export default function HomeScreen({ user, token, onLogout }: HomeScreenProps) {
         }
       />
 
-      {/* Contractor Completion Camera Modal */}
       <Modal
         visible={Boolean(completionTarget)}
         animationType="slide"
@@ -689,9 +790,28 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
   },
   cardActionWrap: {
+    flexDirection: 'row',
+    gap: 8,
     padding: 12,
   },
+  claimOutlineBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.snapBlue,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  claimOutlineText: {
+    color: colors.snapBlue,
+    fontSize: 14,
+    fontWeight: '600',
+  },
   uploadCompletionBtn: {
+    flex: 1,
     height: 44,
     backgroundColor: colors.snapBlue,
     borderRadius: 10,
@@ -699,6 +819,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
+  },
+  uploadCompletionFlex: {
+    flex: 1.25,
   },
   uploadCompletionText: {
     color: '#FFFFFF',
@@ -720,74 +843,6 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     textAlign: 'center',
     marginTop: 6,
-  },
-  profileContainer: {
-    padding: 20,
-  },
-  profileCard: {
-    backgroundColor: colors.surface,
-    borderRadius: 16,
-    padding: 24,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-  },
-  avatarCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: '#EBF3FF',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  profileName: {
-    fontSize: 19,
-    fontWeight: '700',
-    color: colors.textPrimary,
-  },
-  profileRole: {
-    fontSize: 13,
-    color: colors.snapBlue,
-    fontWeight: '600',
-    marginTop: 4,
-  },
-  profileDivider: {
-    width: '100%',
-    height: 1,
-    backgroundColor: colors.border,
-    marginVertical: 18,
-  },
-  profileRow: {
-    width: '100%',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  profileLabel: {
-    fontSize: 13,
-    color: colors.textSecondary,
-  },
-  profileValue: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textPrimary,
-  },
-  logoutBtn: {
-    marginTop: 12,
-    width: '100%',
-    height: 46,
-    borderRadius: 10,
-    backgroundColor: colors.primaryNavy,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 8,
-  },
-  logoutBtnText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '600',
   },
   bottomItem: {
     alignItems: 'center',

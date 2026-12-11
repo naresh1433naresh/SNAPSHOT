@@ -7,6 +7,12 @@ function resolveApiBaseUrl(): string {
     return envUrl.replace(/\/+$/, '');
   }
 
+  if (!__DEV__) {
+    console.warn(
+      'EXPO_PUBLIC_API_URL is not set for production build; falling back to localhost.',
+    );
+  }
+
   const hostUri = Constants.expoConfig?.hostUri;
   if (hostUri && Platform.OS !== 'web') {
     const host = hostUri.split(':')[0];

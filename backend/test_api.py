@@ -33,10 +33,25 @@ def run_tests():
 
     try:
         with TestClient(app) as client:
-            assert client.get("/health").status_code == 200
+            health = client.get("/health")
+            assert health.status_code == 200
+            assert "X-Request-ID" in health.headers
+            assert client.get("/ready").status_code == 200
             assert client.get("/uploads/defaults/sector62-before.jpg").status_code == 200
             assert client.get("/uploads/defaults/sector62-after.jpg").status_code == 200
             assert client.get("/uploads/defaults/ward14-drain.jpg").status_code == 200
+
+            # 0. Weak password rejected (min 8 chars)
+            weak_pw = client.post(
+                "/auth/register",
+                json={
+                    "full_name": "Short Pass",
+                    "phone": "+91 91111 11111",
+                    "password": "short",
+                    "role": "CITIZEN",
+                },
+            )
+            assert weak_pw.status_code == 422
 
             # 1. Register citizen
             r = client.post(
@@ -53,8 +68,25 @@ def run_tests():
             )
             assert r.status_code == 201, r.text
             citizen_auth = r.json()
+            assert citizen_auth["refresh_token"]
             citizen_headers = {"Authorization": f"Bearer {citizen_auth['access_token']}"}
             assert citizen_auth["role"] == "CITIZEN"
+
+            # 1b. Refresh token rotation
+            ref_res = client.post(
+                "/auth/refresh",
+                json={"refresh_token": citizen_auth["refresh_token"]},
+            )
+            assert ref_res.status_code == 200, ref_res.text
+            rotated = ref_res.json()
+            assert rotated["refresh_token"] != citizen_auth["refresh_token"]
+            # Re-using the old refresh token fails after rotation
+            old_ref_retry = client.post(
+                "/auth/refresh",
+                json={"refresh_token": citizen_auth["refresh_token"]},
+            )
+            assert old_ref_retry.status_code == 401
+            citizen_headers = {"Authorization": f"Bearer {rotated['access_token']}"}
 
             # 2. Duplicate phone rejected
             dup = client.post(
@@ -86,6 +118,13 @@ def run_tests():
             me = client.get("/auth/me", headers=citizen_headers)
             assert me.status_code == 200
             assert me.json()["full_name"] == "Rahul Verma"
+
+            bad_upload = client.post(
+                "/upload/photo",
+                headers=citizen_headers,
+                files={"file": ("bad.jpg", b"not-an-image", "image/jpeg")},
+            )
+            assert bad_upload.status_code == 400
 
             upload_res = client.post(
                 "/upload/photo",
@@ -174,15 +213,21 @@ def run_tests():
             )
             assert comment.status_code == 201, comment.text
 
-            search = client.get("/spots?q=MG Road", headers=citizen_headers)
-            assert search.status_code == 200 and len(search.json()) >= 1
+            search = client.get("/spots?q=MG Road&limit=1&offset=0", headers=citizen_headers)
+            assert search.status_code == 200 and len(search.json()) == 1
+            assert search.headers.get("X-Total-Count") == "1"
             assert search.json()[0]["street_title"] == "Pothole near MG Road"
 
-            # 7. Logout revokes session
-            logout_res = client.post("/auth/logout", headers=citizen_headers)
-            assert logout_res.status_code == 200
+            # 7. Account deletion revokes session and blocks access
+            del_res = client.delete("/auth/me", headers=citizen_headers)
+            assert del_res.status_code == 200
             me_after = client.get("/auth/me", headers=citizen_headers)
             assert me_after.status_code == 401
+
+            # Contractor logout revokes contractor session
+            c_logout = client.post("/auth/logout", headers=contractor_headers)
+            assert c_logout.status_code == 200
+            assert client.get("/auth/me", headers=contractor_headers).status_code == 401
 
         print("ALL_BACKEND_TESTS_PASSED")
     finally:

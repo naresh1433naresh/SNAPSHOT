@@ -11,7 +11,7 @@ class RegisterRequest(BaseModel):
     full_name: str = Field(..., min_length=1, max_length=120)
     phone: str = Field(..., min_length=4, max_length=32)
     email: str | None = Field(default=None, max_length=255)
-    password: str = Field(..., min_length=4, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
     role: UserRole
     company_or_party: str | None = Field(default=None, max_length=160)
     license_or_govt_id: str | None = Field(default=None, max_length=80)
@@ -32,6 +32,10 @@ class LoginRequest(BaseModel):
     role: UserRole
 
 
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=16, max_length=512)
+
+
 class UserPublic(BaseModel):
     id: str
     full_name: str
@@ -47,6 +51,7 @@ class UserPublic(BaseModel):
 
 class AuthResponse(BaseModel):
     access_token: str
+    refresh_token: str | None = None
     token_type: str = "bearer"
     role: UserRole
     user_id: str
@@ -111,6 +116,8 @@ class SpotResponse(BaseModel):
     user_verified: bool
     reporter_id: str
     reporter_name: str
+    area_id: str | None = None
+    overseeing_official_id: str | None = None
     assigned_contractor_id: str | None
     assigned_contractor_name: str | None
     created_at: datetime

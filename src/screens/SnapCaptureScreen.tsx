@@ -51,10 +51,15 @@ const ISSUE_OPTIONS: IssueOption[] = [
   { id: 'STREETLIGHT', label: 'Streetlight', category: 'LIGHTING' },
 ];
 
-async function fetchExactGps(): Promise<GpsSnapshot | null> {
-  const { status } = await Location.requestForegroundPermissionsAsync();
+async function fetchExactGps(
+  cachedSnapshot: GpsSnapshot | null = null,
+): Promise<GpsSnapshot | null> {
+  const { status } = await Location.getForegroundPermissionsAsync();
   if (status !== 'granted') {
-    return null;
+    const requested = await Location.requestForegroundPermissionsAsync();
+    if (requested.status !== 'granted') {
+      return null;
+    }
   }
 
   let position: Location.LocationObject | null = null;
@@ -71,6 +76,22 @@ async function fetchExactGps(): Promise<GpsSnapshot | null> {
   }
 
   const { latitude, longitude, accuracy } = position.coords;
+  const approxAcc = typeof accuracy === 'number' ? Number(accuracy.toFixed(1)) : null;
+
+  // Reuse cached reverse-geocoded street label if user moved less than ~25m.
+  if (
+    cachedSnapshot &&
+    Math.abs(cachedSnapshot.latitude - latitude) < 0.00022 &&
+    Math.abs(cachedSnapshot.longitude - longitude) < 0.00022
+  ) {
+    return {
+      latitude,
+      longitude,
+      accuracy: approxAcc,
+      areaLabel: cachedSnapshot.areaLabel,
+    };
+  }
+
   let areaLabel = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
 
   try {
@@ -91,7 +112,7 @@ async function fetchExactGps(): Promise<GpsSnapshot | null> {
   return {
     latitude,
     longitude,
-    accuracy: typeof accuracy === 'number' ? Number(accuracy.toFixed(1)) : null,
+    accuracy: approxAcc,
     areaLabel,
   };
 }
@@ -159,7 +180,7 @@ export default function SnapCaptureScreen({
           base64: true,
           skipProcessing: false,
         }),
-        fetchExactGps().catch(() => null),
+        fetchExactGps(gpsSnapshot).catch(() => null),
       ]);
 
       const resolvedGps = exactGps ?? gpsSnapshot;

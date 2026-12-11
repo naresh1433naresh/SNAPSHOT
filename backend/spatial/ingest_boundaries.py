@@ -12,7 +12,7 @@ from geoalchemy2.elements import WKTElement
 from shapely import force_2d, make_valid
 from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, shape
 from shapely.geometry.base import BaseGeometry
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, load_only, sessionmaker
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -131,18 +131,6 @@ def _resolve_entity_id(
     return None
 
 
-def _find_existing_area(
-    db: Session,
-    name: str,
-    city: str,
-    issue_category: str | None,
-) -> Area | None:
-    query = db.query(Area).filter(Area.name == name, Area.city == city)
-    if issue_category is None:
-        return query.filter(Area.issue_category.is_(None)).first()
-    return query.filter(Area.issue_category == issue_category).first()
-
-
 def ingest_from_payload(
     db: Session,
     geojson_data: dict[str, Any],
@@ -174,6 +162,17 @@ def ingest_from_payload(
             stats.officials_inserted += 1
         else:
             stats.officials_updated += 1
+
+    existing_areas_by_key: dict[tuple[str, str, str | None], Area] = {
+        (
+            area.name.strip().lower(),
+            area.city.strip().lower(),
+            area.issue_category.strip().upper() if area.issue_category else None,
+        ): area
+        for area in db.query(Area)
+        .options(load_only(Area.id, Area.name, Area.city, Area.issue_category))
+        .all()
+    }
 
     new_areas: list[Area] = []
     seen_area_keys: set[tuple[str, str, str | None]] = set()
@@ -217,7 +216,7 @@ def ingest_from_payload(
         )
         boundary_wkt = WKTElement(multipolygon.wkt, srid=4326)
 
-        existing_area = _find_existing_area(db, name, city, issue_category)
+        existing_area = existing_areas_by_key.get(dedup_key)
         if existing_area is not None:
             existing_area.boundary = boundary_wkt
             existing_area.overseeing_official_id = overseeing_id

@@ -11,15 +11,26 @@ LEGACY_UNSPLASH_PREFIX = "https://images.unsplash.com/"
 
 
 def ensure_sqlite_spot_columns(engine) -> None:
-    """Safely add new Spot columns to existing local SQLite databases."""
+    """Safely add new Spot/UserSession columns to existing local SQLite databases."""
     if not str(engine.url).startswith("sqlite"):
         return
     with engine.begin() as conn:
+        session_cols = {
+            row[1]
+            for row in conn.exec_driver_sql("PRAGMA table_info(sessions)").fetchall()
+        }
+        if "refresh_token_hash" not in session_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE sessions ADD COLUMN refresh_token_hash VARCHAR(128)"
+            )
+
         cols = {
             row[1]
             for row in conn.exec_driver_sql("PRAGMA table_info(spots)").fetchall()
         }
         migrations = {
+            "area_id": "ALTER TABLE spots ADD COLUMN area_id VARCHAR(36)",
+            "overseeing_official_id": "ALTER TABLE spots ADD COLUMN overseeing_official_id VARCHAR(36)",
             "gps_accuracy": "ALTER TABLE spots ADD COLUMN gps_accuracy FLOAT",
             "captured_at": "ALTER TABLE spots ADD COLUMN captured_at DATETIME",
             "image_width": "ALTER TABLE spots ADD COLUMN image_width INTEGER",

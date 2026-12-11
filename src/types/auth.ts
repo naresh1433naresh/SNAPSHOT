@@ -16,6 +16,7 @@ export interface UserPublic {
 
 export interface AuthResponse {
   access_token: string;
+  refresh_token?: string | null;
   token_type?: string;
   role: UserRole;
   user_id: string;

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
+from models import User
+from security import get_current_user
 from .database import get_postgis_db
 from .models import Area, OfficialProfile
 from .schemas import (
@@ -25,6 +27,7 @@ router = APIRouter(prefix="/spatial", tags=["spatial"])
 )
 def match_report_location(
     payload: ReportLocationInput,
+    _current_user: User = Depends(get_current_user),
     db: Session = Depends(get_postgis_db),
 ) -> MatchedReportResponse:
     """Match GPS coordinates + category to a PostGIS Area and assign official/contractor."""
@@ -32,14 +35,34 @@ def match_report_location(
 
 
 @router.get("/areas", response_model=list[AreaSummary])
-def list_areas(db: Session = Depends(get_postgis_db)) -> list[AreaSummary]:
+def list_areas(
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_postgis_db),
+) -> list[AreaSummary]:
     """List ingested geographic boundaries and their linked official/contractor IDs."""
-    areas = db.query(Area).order_by(Area.city.asc(), Area.name.asc()).all()
+    areas = (
+        db.query(Area)
+        .options(
+            load_only(
+                Area.id,
+                Area.name,
+                Area.city,
+                Area.issue_category,
+                Area.overseeing_official_id,
+                Area.assigned_contractor_id,
+            )
+        )
+        .order_by(Area.city.asc(), Area.name.asc())
+        .all()
+    )
     return [AreaSummary.model_validate(a) for a in areas]
 
 
 @router.get("/officials", response_model=list[OfficialProfileSummary])
-def list_officials(db: Session = Depends(get_postgis_db)) -> list[OfficialProfileSummary]:
+def list_officials(
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_postgis_db),
+) -> list[OfficialProfileSummary]:
     """List official and contractor profiles with assigned/resolved metrics."""
     officials = (
         db.query(OfficialProfile)

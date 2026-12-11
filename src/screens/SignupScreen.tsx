@@ -52,6 +52,11 @@ export default function SignupScreen({
       return;
     }
 
+    if (password.trim().length < 8) {
+      setError('Password must be at least 8 characters.');
+      return;
+    }
+
     if (role === 'CONTRACTOR' && (!companyName.trim() || !licenseId.trim())) {
       setError('Enter your agency name and government license ID.');
       return;

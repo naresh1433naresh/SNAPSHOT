@@ -106,15 +106,20 @@ def connect_report_to_entity(
 
     db.commit()
 
+    profiles_by_id: dict[str, OfficialProfile] = {}
+    if entity_ids:
+        profiles = (
+            db.query(OfficialProfile)
+            .filter(OfficialProfile.id.in_(entity_ids))
+            .all()
+        )
+        profiles_by_id = {p.id: p for p in profiles}
+
     overseeing_official = (
-        db.query(OfficialProfile).filter(OfficialProfile.id == overseeing_official_id).first()
-        if overseeing_official_id
-        else None
+        profiles_by_id.get(overseeing_official_id) if overseeing_official_id else None
     )
     assigned_contractor = (
-        db.query(OfficialProfile).filter(OfficialProfile.id == assigned_contractor_id).first()
-        if assigned_contractor_id
-        else None
+        profiles_by_id.get(assigned_contractor_id) if assigned_contractor_id else None
     )
 
     return MatchedReportResponse(

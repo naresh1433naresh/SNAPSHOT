@@ -1,15 +1,21 @@
 {
   "expo": {
-    "name": "snapspot",
+    "name": "SnapSpot",
     "slug": "snapspot",
+    "scheme": "snapspot",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.snapspot.app"
     },
     "android": {
+      "package": "com.snapspot.app",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -33,7 +39,8 @@
         {
           "locationWhenInUsePermission": "Allow SnapSpot to lock your GPS location on captured reports."
         }
-      ]
+      ],
+      "expo-secure-store"
     ]
   }
 }

@@ -1,11 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   Image,
   Modal,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -16,13 +15,13 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
   ArrowUp,
   Home,
-  LogOut,
   Search,
   User as UserIcon,
   X,
 } from 'lucide-react-native';
 import CurvedBottomBar from '../components/CurvedBottomBar';
 import MinimalSnapSpotMark from '../components/MinimalSnapSpotMark';
+import ProfileView, { type ProfileRowItem } from '../components/ProfileView';
 import SnapCaptureScreen from './SnapCaptureScreen';
 import { fetchSpots, toggleSpotUpvote } from '../services/api';
 import { colors } from '../theme/colors';
@@ -32,9 +31,13 @@ interface CitizenFeedScreenProps {
   user: UserPublic;
   token: string;
   onLogout: () => void;
+  onDeleteAccount?: () => Promise<void>;
   onOpenCapture?: () => void;
   onOpenProfile?: () => void;
 }
+
+const PAGE_SIZE = 20;
+const SEARCH_DEBOUNCE_MS = 300;
 
 function getStatusPillStyle(status: SpotStatus) {
   if (status === 'RESOLVED') {
@@ -61,35 +64,135 @@ function getStatusPillStyle(status: SpotStatus) {
   };
 }
 
+interface FeedPostCardProps {
+  item: Spot;
+  onVerify: (spotId: string) => void;
+}
+
+const FeedPostCard = React.memo(function FeedPostCard({
+  item,
+  onVerify,
+}: FeedPostCardProps) {
+  const pill = getStatusPillStyle(item.status);
+  const verified = item.user_verified ?? item.has_upvoted;
+  const count = item.verifications_count ?? item.upvotes_count;
+  const beforeUri = item.before_photo_url ?? item.photo_uri;
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.cardHeader}>
+        <View style={styles.cardHeaderText}>
+          <Text style={styles.streetTitle} numberOfLines={1}>
+            {item.street_title || item.title}
+          </Text>
+          <Text style={styles.cardSubtitle} numberOfLines={1}>
+            {item.contractor_name} • {item.official_name}
+          </Text>
+        </View>
+
+        <View
+          style={[
+            styles.statusPill,
+            { backgroundColor: pill.bg, borderColor: pill.border },
+          ]}
+        >
+          <Text style={[styles.statusPillText, { color: pill.text }]}>
+            {pill.label}
+          </Text>
+        </View>
+      </View>
+
+      {beforeUri ? (
+        <View style={styles.photosRow}>
+          <View style={styles.photoBox}>
+            <Image source={{ uri: beforeUri }} style={styles.photo} resizeMode="cover" />
+            <View style={styles.photoTag}>
+              <Text style={styles.photoTagText}>BEFORE</Text>
+            </View>
+          </View>
+          {item.after_photo_url ? (
+            <View style={styles.photoBox}>
+              <Image
+                source={{ uri: item.after_photo_url }}
+                style={styles.photo}
+                resizeMode="cover"
+              />
+              <View style={styles.photoTag}>
+                <Text style={styles.photoTagText}>AFTER</Text>
+              </View>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      <TouchableOpacity
+        style={styles.cardFooter}
+        onPress={() => onVerify(item.id)}
+        activeOpacity={0.7}
+        accessibilityLabel="Verify spot"
+      >
+        <ArrowUp
+          size={17}
+          color={verified ? colors.snapBlue : colors.textSecondary}
+          strokeWidth={2}
+        />
+        <Text
+          style={[
+            styles.verificationsText,
+            verified && styles.verificationsTextActive,
+          ]}
+        >
+          {count} verifications
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+});
+
 export default function CitizenFeedScreen({
   user,
   token,
   onLogout,
+  onDeleteAccount,
   onOpenCapture,
   onOpenProfile,
 }: CitizenFeedScreenProps) {
   const [activeTab, setActiveTab] = useState<'feed' | 'profile'>('feed');
   const [posts, setPosts] = useState<Spot[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [showSearch, setShowSearch] = useState(false);
   const [searchText, setSearchText] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<SpotStatus | undefined>(undefined);
   const [snapModalOpen, setSnapModalOpen] = useState(false);
 
-  const activeQuery = searchText.trim() || undefined;
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchText.trim());
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchText]);
+
+  const activeQuery = debouncedSearch || undefined;
 
   useEffect(() => {
     let active = true;
 
     async function loadFeed() {
       try {
-        const data = await fetchSpots(token, statusFilter, activeQuery);
+        const data = await fetchSpots(token, statusFilter, activeQuery, {
+          limit: PAGE_SIZE,
+          offset: 0,
+        });
         if (active) {
           setError(null);
           setPosts(data);
+          setHasMore(data.length === PAGE_SIZE);
         }
       } catch (err: any) {
         if (active) {
@@ -112,8 +215,12 @@ export default function CitizenFeedScreen({
     try {
       setError(null);
       setRefreshing(true);
-      const data = await fetchSpots(token, statusFilter, activeQuery);
+      const data = await fetchSpots(token, statusFilter, activeQuery, {
+        limit: PAGE_SIZE,
+        offset: 0,
+      });
       setPosts(data);
+      setHasMore(data.length === PAGE_SIZE);
     } catch (err: any) {
       setError(err?.message || 'Unable to refresh feed.');
     } finally {
@@ -121,116 +228,80 @@ export default function CitizenFeedScreen({
     }
   }, [token, statusFilter, activeQuery]);
 
-  const handleVerifyToggle = async (spotId: string) => {
-    try {
-      const updated = await toggleSpotUpvote(token, spotId);
-      setPosts((prev) =>
-        prev.map((post) =>
-          post.id === spotId
-            ? {
-                ...post,
-                upvotes_count: updated.upvotes_count,
-                verifications_count: updated.upvotes_count,
-                has_upvoted: updated.has_upvoted,
-                user_verified: updated.has_upvoted,
-              }
-            : post,
-        ),
-      );
-    } catch (err: any) {
-      setError(err?.message || 'Unable to verify spot.');
+  const handleLoadMore = useCallback(async () => {
+    if (loading || loadingMore || !hasMore) {
+      return;
     }
-  };
+    try {
+      setLoadingMore(true);
+      const nextPage = await fetchSpots(token, statusFilter, activeQuery, {
+        limit: PAGE_SIZE,
+        offset: posts.length,
+      });
+      setPosts((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        return [...prev, ...nextPage.filter((item) => !seen.has(item.id))];
+      });
+      setHasMore(nextPage.length === PAGE_SIZE);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load more spots.');
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loading, loadingMore, hasMore, token, statusFilter, activeQuery, posts.length]);
 
-  const handleSpotCaptured = (created: Spot) => {
+  const handleVerifyToggle = useCallback(
+    async (spotId: string) => {
+      try {
+        const updated = await toggleSpotUpvote(token, spotId);
+        setPosts((prev) =>
+          prev.map((post) =>
+            post.id === spotId
+              ? {
+                  ...post,
+                  upvotes_count: updated.upvotes_count,
+                  verifications_count: updated.upvotes_count,
+                  has_upvoted: updated.has_upvoted,
+                  user_verified: updated.has_upvoted,
+                }
+              : post,
+          ),
+        );
+      } catch (err: any) {
+        setError(err?.message || 'Unable to verify spot.');
+      }
+    },
+    [token],
+  );
+
+  const handleSpotCaptured = useCallback((created: Spot) => {
     setPosts((prev) => [created, ...prev]);
     setSnapModalOpen(false);
     setActiveTab('feed');
-  };
+  }, []);
 
-  const renderPost = ({ item }: { item: Spot }) => {
-    const pill = getStatusPillStyle(item.status);
-    const verified = item.user_verified ?? item.has_upvoted;
-    const count = item.verifications_count ?? item.upvotes_count;
-    const beforeUri = item.before_photo_url ?? item.photo_uri;
+  const keyExtractor = useCallback((item: Spot) => item.id, []);
+  const renderPost = useCallback(
+    ({ item }: { item: Spot }) => (
+      <FeedPostCard item={item} onVerify={handleVerifyToggle} />
+    ),
+    [handleVerifyToggle],
+  );
 
-    return (
-      <View style={styles.card}>
-        <View style={styles.cardHeader}>
-          <View style={styles.cardHeaderText}>
-            <Text style={styles.streetTitle} numberOfLines={1}>
-              {item.street_title || item.title}
-            </Text>
-            <Text style={styles.cardSubtitle} numberOfLines={1}>
-              {item.contractor_name} • {item.official_name}
-            </Text>
-          </View>
-
-          <View
-            style={[
-              styles.statusPill,
-              { backgroundColor: pill.bg, borderColor: pill.border },
-            ]}
-          >
-            <Text style={[styles.statusPillText, { color: pill.text }]}>
-              {pill.label}
-            </Text>
-          </View>
-        </View>
-
-        {beforeUri ? (
-          <View style={styles.photosRow}>
-            <View style={styles.photoBox}>
-              <Image source={{ uri: beforeUri }} style={styles.photo} resizeMode="cover" />
-              <View style={styles.photoTag}>
-                <Text style={styles.photoTagText}>BEFORE</Text>
-              </View>
-            </View>
-            {item.after_photo_url ? (
-              <View style={styles.photoBox}>
-                <Image
-                  source={{ uri: item.after_photo_url }}
-                  style={styles.photo}
-                  resizeMode="cover"
-                />
-                <View style={styles.photoTag}>
-                  <Text style={styles.photoTagText}>AFTER</Text>
-                </View>
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-
-        <TouchableOpacity
-          style={styles.cardFooter}
-          onPress={() => handleVerifyToggle(item.id)}
-          activeOpacity={0.7}
-          accessibilityLabel="Verify spot"
-        >
-          <ArrowUp
-            size={17}
-            color={verified ? colors.snapBlue : colors.textSecondary}
-            strokeWidth={2}
-          />
-          <Text
-            style={[
-              styles.verificationsText,
-              verified && styles.verificationsTextActive,
-            ]}
-          >
-            {count} verifications
-          </Text>
-        </TouchableOpacity>
-      </View>
-    );
-  };
+  const profileRows = useMemo<ProfileRowItem[]>(
+    () => [
+      { label: 'Phone', value: user.phone },
+      { label: 'Email', value: user.email || 'Not added' },
+      { label: 'Spots in Feed', value: String(posts.length) },
+    ],
+    [user.phone, user.email, posts.length],
+  );
 
   const isAllTab = statusFilter === undefined;
   const isResolvedTab = statusFilter === 'RESOLVED';
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
-      {/* Top Header */}
       <View style={styles.header}>
         <View style={styles.brandRow}>
           <MinimalSnapSpotMark width={30} height={26} />
@@ -245,6 +316,7 @@ export default function CitizenFeedScreen({
             if (showSearch && searchText) {
               setLoading(true);
               setSearchText('');
+              setDebouncedSearch('');
             }
             setShowSearch((prev) => !prev);
           }}
@@ -264,16 +336,13 @@ export default function CitizenFeedScreen({
                 placeholder="Search street, contractor, official..."
                 placeholderTextColor={colors.placeholder}
                 value={searchText}
-                onChangeText={(text) => {
-                  setLoading(true);
-                  setSearchText(text);
-                }}
+                onChangeText={setSearchText}
               />
               {searchText ? (
                 <TouchableOpacity
                   onPress={() => {
-                    setLoading(true);
                     setSearchText('');
+                    setDebouncedSearch('');
                   }}
                 >
                   <X size={16} color={colors.textSecondary} />
@@ -282,7 +351,6 @@ export default function CitizenFeedScreen({
             </View>
           ) : null}
 
-          {/* 2-Tab Underline Bar: All | Resolved */}
           <View style={styles.feedTabRow}>
             <TouchableOpacity
               style={styles.feedTabItem}
@@ -326,12 +394,27 @@ export default function CitizenFeedScreen({
           ) : (
             <FlatList
               data={posts}
-              keyExtractor={(item) => item.id}
+              keyExtractor={keyExtractor}
               renderItem={renderPost}
               style={styles.feedBackground}
               contentContainerStyle={styles.feedList}
+              initialNumToRender={6}
+              maxToRenderPerBatch={6}
+              windowSize={5}
+              removeClippedSubviews
+              onEndReached={handleLoadMore}
+              onEndReachedThreshold={0.4}
               refreshControl={
                 <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />
+              }
+              ListFooterComponent={
+                loadingMore ? (
+                  <ActivityIndicator
+                    size="small"
+                    color={colors.snapBlue}
+                    style={{ paddingVertical: 12 }}
+                  />
+                ) : undefined
               }
               ListEmptyComponent={
                 <View style={styles.emptyBox}>
@@ -345,40 +428,17 @@ export default function CitizenFeedScreen({
           )}
         </>
       ) : (
-        <ScrollView
-          style={styles.feedBackground}
-          contentContainerStyle={styles.profileContainer}
-        >
-          <View style={styles.profileCard}>
-            <View style={styles.avatarCircle}>
-              <UserIcon size={28} color={colors.snapBlue} />
-            </View>
-            <Text style={styles.profileName}>{user.full_name}</Text>
-            <Text style={styles.profileRole}>Citizen Account</Text>
-
-            <View style={styles.profileDivider} />
-            <View style={styles.profileRow}>
-              <Text style={styles.profileLabel}>Phone</Text>
-              <Text style={styles.profileValue}>{user.phone}</Text>
-            </View>
-            <View style={styles.profileRow}>
-              <Text style={styles.profileLabel}>Email</Text>
-              <Text style={styles.profileValue}>{user.email || 'Not added'}</Text>
-            </View>
-            <View style={styles.profileRow}>
-              <Text style={styles.profileLabel}>Spots in Feed</Text>
-              <Text style={styles.profileValue}>{posts.length}</Text>
-            </View>
-
-            <TouchableOpacity style={styles.logoutBtn} onPress={onLogout}>
-              <LogOut size={16} color="#FFFFFF" />
-              <Text style={styles.logoutBtnText}>Log Out</Text>
-            </TouchableOpacity>
-          </View>
-        </ScrollView>
+        <ProfileView
+          name={user.full_name}
+          subtitle="Citizen Account"
+          rows={profileRows}
+          deletePromptMessage="Deactivate your SnapSpot account and revoke all active sessions?"
+          onLogout={onLogout}
+          onDeleteAccount={onDeleteAccount}
+          onError={setError}
+        />
       )}
 
-      {/* Minimal 3-Icon Bottom Tab Bar with Curved Center Arch */}
       <CurvedBottomBar
         onCenterPress={onOpenCapture ?? (() => setSnapModalOpen(true))}
         centerAccessibilityLabel="Snap and report spot"
@@ -412,7 +472,6 @@ export default function CitizenFeedScreen({
         }
       />
 
-      {/* Full-Screen Camera Capture Modal */}
       <Modal
         visible={snapModalOpen}
         animationType="slide"
@@ -633,74 +692,6 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     textAlign: 'center',
     marginTop: 6,
-  },
-  profileContainer: {
-    padding: 20,
-  },
-  profileCard: {
-    backgroundColor: colors.surface,
-    borderRadius: 16,
-    padding: 24,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-  },
-  avatarCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: '#EBF3FF',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  profileName: {
-    fontSize: 19,
-    fontWeight: '700',
-    color: colors.textPrimary,
-  },
-  profileRole: {
-    fontSize: 13,
-    color: colors.snapBlue,
-    fontWeight: '600',
-    marginTop: 4,
-  },
-  profileDivider: {
-    width: '100%',
-    height: 1,
-    backgroundColor: colors.border,
-    marginVertical: 18,
-  },
-  profileRow: {
-    width: '100%',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  profileLabel: {
-    fontSize: 13,
-    color: colors.textSecondary,
-  },
-  profileValue: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textPrimary,
-  },
-  logoutBtn: {
-    marginTop: 12,
-    width: '100%',
-    height: 46,
-    borderRadius: 10,
-    backgroundColor: colors.primaryNavy,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 8,
-  },
-  logoutBtnText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '600',
   },
   tabTouch: {
     padding: 8,
